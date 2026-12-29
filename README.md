@@ -8,6 +8,17 @@ RepoDNA is an open-source developer tool designed to help developers explore rep
 
 RepoDNA is currently in early development. See the [product direction](docs/product-direction.md) for the MVP priorities and future capabilities.
 
+## Quick start
+
+Use Node.js 22.12 or newer and pnpm 12. From the repository root run
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Open the local URL printed by Vite. Run `pnpm build` to type-check and build the app.
+
 ## Goals
 
 - Visualize repository architecture.
@@ -36,3 +47,7 @@ RepoDNA was originally created by **Bawantha Dulara**.
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+
+## Community
+
+[Open an issue](https://github.com/TMBawantha/RepoDNA/issues/new/choose) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Report a vulnerability privately](SECURITY.md)
