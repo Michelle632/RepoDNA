@@ -1,3 +1,5 @@
+import { countTypeScriptFiles } from './modules/analysis/count-typescript-files';
+import { attachPathFilter } from './modules/explorer/path-filter';
 import { summarizeFileClassification } from './modules/analysis/file-classification';
 import type { DependencyGraph } from './modules/analysis';
 import {
@@ -132,7 +134,7 @@ function renderDependencyGraph(graph: DependencyGraph) {
   svg.setAttribute('width', String(view.width + 220));
   svg.setAttribute('height', String(view.height));
   svg.setAttribute('viewBox', `-8 -8 ${view.width + 220} ${view.height + 16}`);
-  svg.setAttribute('role', 'img');
+  svg.setAttribute('role', 'group');
   svg.setAttribute('aria-label', 'Dependency graph');
   svg.classList.add('block', 'max-w-none', 'p-2');
 
@@ -156,6 +158,10 @@ function renderDependencyGraph(graph: DependencyGraph) {
   const nodeElements = new Map<string, SVGGElement>();
   for (const node of view.nodes) {
     const group = document.createElementNS(svgNamespace, 'g');
+    group.setAttribute('role', 'button');
+    group.setAttribute('tabindex', '0');
+    group.setAttribute('aria-pressed', 'false');
+    group.setAttribute('aria-label', node.inCycle ? node.path + ' (circular)' : node.path);
     group.style.cursor = 'pointer';
     const circle = document.createElementNS(svgNamespace, 'circle');
     circle.setAttribute('cx', String(node.x));
@@ -177,12 +183,26 @@ function renderDependencyGraph(graph: DependencyGraph) {
   }
 
   let selected: string | undefined;
-  svg.addEventListener('click', (event) => {
-    const group = (event.target as Element).closest('g[data-path]');
-    const path = group?.getAttribute('data-path') ?? undefined;
+  const toolbar = document.createElement('div');
+  toolbar.className =
+    'sticky left-0 flex items-center justify-between gap-3 bg-slate-50 p-3 text-sm';
+  const status = document.createElement('output');
+  status.className = 'break-all';
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.textContent = 'Clear selection';
+  clear.className = 'shrink-0 rounded border px-3 py-1 disabled:opacity-50';
+  toolbar.append(status, clear);
+
+  function select(path?: string) {
     selected = selected === path ? undefined : path;
     const visible = selected ? neighborsOf(view, selected) : undefined;
+    clear.disabled = !selected;
+    status.textContent = visible
+      ? `${selected} · Direct neighbors: ${visible.size - 1}`
+      : 'All files';
     for (const [nodePath, element] of nodeElements) {
+      element.setAttribute('aria-pressed', String(nodePath === selected));
       element.setAttribute('opacity', !visible || visible.has(nodePath) ? '1' : '0.25');
     }
     for (const edge of edgeElements) {
@@ -190,9 +210,25 @@ function renderDependencyGraph(graph: DependencyGraph) {
         !selected || edge.dataset.source === selected || edge.dataset.target === selected;
       edge.setAttribute('opacity', connected ? '1' : '0.15');
     }
-  });
+  }
 
-  dependencyGraph.append(svg);
+  clear.addEventListener('click', () => {
+    if (selected) nodeElements.get(selected)?.focus();
+    select();
+  });
+  svg.addEventListener('click', (event) => {
+    select(
+      (event.target as Element).closest('g[data-path]')?.getAttribute('data-path') ?? undefined,
+    );
+  });
+  svg.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') select();
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    if (!event.repeat) select((event.target as Element).getAttribute('data-path') ?? undefined);
+  });
+  select();
+  dependencyGraph.append(toolbar, svg);
 }
 
 sourceButton.addEventListener('click', async () => {
@@ -241,19 +277,21 @@ sourceButton.addEventListener('click', async () => {
       try {
         const { analyzeImports, buildDependencyGraph, findCircularDependencies } =
           await import('./modules/analysis');
-        const { summarizeFileDependencies } = await import('./modules/explorer/dependency-list');
+        const { summarizeFileDependencies, indirectImporters } =
+          await import('./modules/explorer/dependency-list');
         if (controller.signal.aborted) return;
 
         const relationships = analyzeImports(
           result.files,
           tree.blobs.map(({ path }) => path),
         );
-        const graph = buildDependencyGraph(relationships);
+        const analyzed = new Set(result.files.map((file) => file.path));
+        const graph = buildDependencyGraph(relationships, analyzed);
         const counts = { internal: 0, external: 0, unresolved: 0 };
         for (const relationship of relationships) {
           counts[relationship.kind]++;
         }
-        importSummary.textContent = `Static imports and re-exports in fetched files · Internal ${numberFormat.format(counts.internal)} · External ${numberFormat.format(counts.external)} · Unresolved ${numberFormat.format(counts.unresolved)} · Files ${numberFormat.format(graph.nodes.length)} · Dependencies ${numberFormat.format(graph.edges.length)}`;
+        importSummary.textContent = `Static imports and re-exports in fetched files · TypeScript files ${countTypeScriptFiles([...analyzed])} · Internal ${numberFormat.format(counts.internal)} · External ${numberFormat.format(counts.external)} · Unresolved ${numberFormat.format(counts.unresolved)} · Files ${numberFormat.format(graph.nodes.length)} · Dependencies ${numberFormat.format(graph.edges.length)}`;
 
         dependenciesContent.replaceChildren();
         dependencyGraph.replaceChildren();
@@ -268,11 +306,17 @@ sourceButton.addEventListener('click', async () => {
             cycles.map((cycle) => cycle.join(' → ')).join(' · ');
           dependenciesContent.append(warning);
         }
-        for (const file of summarizeFileDependencies(graph)) {
+        const summaries = summarizeFileDependencies(graph);
+        const incoming = new Map(summaries.map((file) => [file.path, file.importedBy]));
+        for (const file of summaries) {
           const disclosure = document.createElement('details');
           const label = document.createElement('summary');
           label.className = 'cursor-pointer break-all font-medium';
+          disclosure.dataset.path = file.path;
           label.textContent = inCycle.has(file.path) ? `${file.path} · circular` : file.path;
+          if (!analyzed.has(file.path)) label.textContent += ' · Source not analyzed';
+          else if (!file.imports.length && !file.importedBy.length)
+            label.textContent += ' · No internal links in analyzed files';
           disclosure.append(label);
 
           for (const [heading, paths] of [
@@ -281,7 +325,10 @@ sourceButton.addEventListener('click', async () => {
           ] as const) {
             const title = document.createElement('p');
             title.className = 'mt-2 font-medium text-slate-900';
-            title.textContent = `${heading} (${paths.length})`;
+            title.textContent =
+              heading === 'Imports' && !analyzed.has(file.path)
+                ? heading
+                : `${heading} (${paths.length})`;
             disclosure.append(title);
             if (paths.length) {
               const list = document.createElement('ul');
@@ -295,13 +342,26 @@ sourceButton.addEventListener('click', async () => {
             } else {
               const empty = document.createElement('p');
               empty.className = 'mt-1 text-slate-600';
-              empty.textContent = 'None';
+              empty.textContent =
+                heading === 'Imports' && !analyzed.has(file.path)
+                  ? 'Unknown (source not analyzed)'
+                  : 'None in analyzed files';
               disclosure.append(empty);
             }
           }
 
+          disclosure.addEventListener('toggle', function showImpact() {
+            if (!disclosure.open) return;
+            disclosure.removeEventListener('toggle', showImpact);
+            const paths = indirectImporters(file.path, incoming);
+            const impact = document.createElement('p');
+            impact.className = 'mt-2 break-all text-slate-700';
+            impact.textContent = `Indirect importers (${paths.length}) · Potential impact in analyzed files: ${paths.join(', ') || 'None'}`;
+            disclosure.append(impact);
+          });
           dependenciesContent.append(disclosure);
         }
+        attachPathFilter(dependenciesContent);
         dependenciesSection.hidden = false;
       } catch {
         if (!controller.signal.aborted)

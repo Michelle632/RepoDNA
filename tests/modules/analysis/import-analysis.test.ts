@@ -2,6 +2,52 @@ import { describe, expect, it } from 'vitest';
 import { analyzeImports } from '../../../src/modules/analysis';
 
 describe('analyzeImports', () => {
+  it('resolves module substitutions after exact files and before indexes', () => {
+    const source = {
+      path: 'a.ts',
+      content: "import './b.mjs'; import './c.cjs'; import './d.mjs'; import './e/';",
+    };
+    expect(
+      analyzeImports(
+        [source],
+        ['b.mts', 'b.mjs/index.ts', 'c.cts', 'd.mjs', 'd.mts', 'e/index.cjs'],
+      ),
+    ).toMatchObject(
+      ['b.mts', 'c.cts', 'd.mjs', 'e/index.cjs'].map((targetPath) => ({
+        kind: 'internal',
+        targetPath,
+      })),
+    );
+  });
+  it('tracks import-equals module references and skips namespace aliases', () => {
+    const content = [
+      'import lib = require("./lib");',
+      'import pkg = require("pkg");',
+      'import missing = require("./missing");',
+      'import alias = lib.member;',
+    ].join('\n');
+    const sourcePath = 'main.ts';
+    const base = { sourcePath, syntax: 'import' };
+    expect(analyzeImports([{ path: sourcePath, content }], ['lib.ts'])).toEqual([
+      { ...base, specifier: './lib', kind: 'internal', targetPath: 'lib.ts' },
+      { ...base, specifier: 'pkg', kind: 'external' },
+      { ...base, specifier: './missing', kind: 'unresolved' },
+    ]);
+  });
+  it('checks script-named directories after sibling substitutions miss', () => {
+    const source = { path: 'a.ts', content: "import './theme.js'; export * from './ui.jsx';" };
+    const paths = ['theme.js/index.ts', 'ui.jsx/index.tsx'];
+
+    expect(analyzeImports([source], paths)).toMatchObject([
+      { kind: 'internal', targetPath: paths[0] },
+      { kind: 'internal', targetPath: paths[1] },
+    ]);
+    expect(analyzeImports([source], [...paths, 'theme.ts'])[0]).toMatchObject({
+      targetPath: 'theme.ts',
+    });
+    expect(analyzeImports([source], ['theme.js.ts'])[0].kind).toBe('unresolved');
+  });
+
   it('extracts declarations and ignores comments, strings, local exports, and dynamic imports', () => {
     const results = analyzeImports([
       {

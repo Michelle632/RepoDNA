@@ -14,7 +14,7 @@ interface ImportReference {
 export type ImportRelationship = ImportReference &
   ({ kind: 'internal'; targetPath: string } | { kind: 'external' | 'unresolved' });
 
-const extensions = ['.ts', '.tsx', '.js', '.jsx'];
+const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'];
 const relativeSpecifier = /^\.{1,2}(?:\/|$)/;
 
 function normalizeRelativePath(sourcePath: string, specifier: string): string | undefined {
@@ -42,19 +42,24 @@ function resolveRelativeImport(
   if (!directoryOnly) {
     if (repositoryPaths.has(path)) return path;
 
-    const scriptExtension = /\.jsx?$/.exec(path);
+    const scriptExtension = /\.(?:jsx?|[mc]js)$/.exec(path);
     if (scriptExtension) {
       const stem = path.slice(0, -scriptExtension[0].length);
-      const replacements = scriptExtension[0] === '.jsx' ? ['.tsx', '.ts'] : ['.ts', '.tsx'];
-      return replacements
+      const replacements = new Map([
+        ['.mjs', ['.mts']],
+        ['.cjs', ['.cts']],
+        ['.jsx', ['.tsx', '.ts']],
+      ]).get(scriptExtension[0]) ?? ['.ts', '.tsx'];
+      const replacement = replacements
         .map((extension) => stem + extension)
         .find((file) => repositoryPaths.has(file));
+      if (replacement) return replacement;
+    } else {
+      const file = extensions
+        .map((extension) => path + extension)
+        .find((file) => repositoryPaths.has(file));
+      if (file) return file;
     }
-
-    const file = extensions
-      .map((extension) => path + extension)
-      .find((file) => repositoryPaths.has(file));
-    if (file) return file;
   }
 
   const index = path ? path + '/index' : 'index';
@@ -74,16 +79,20 @@ export function analyzeImports(
     const ast = ts.createSourceFile(path, content, ts.ScriptTarget.Latest);
 
     for (const statement of ast.statements) {
-      const isImport = ts.isImportDeclaration(statement);
-      if (!isImport && !ts.isExportDeclaration(statement)) continue;
-      const specifierNode = statement.moduleSpecifier;
+      let specifierNode: ts.Expression | undefined;
+      if (ts.isImportEqualsDeclaration(statement)) {
+        if (!ts.isExternalModuleReference(statement.moduleReference)) continue;
+        specifierNode = statement.moduleReference.expression;
+      } else if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
+        specifierNode = statement.moduleSpecifier;
+      }
       if (!specifierNode || !ts.isStringLiteral(specifierNode)) continue;
 
       const specifier = specifierNode.text;
       const reference: ImportReference = {
         sourcePath: path,
         specifier,
-        syntax: isImport ? 'import' : 're-export',
+        syntax: ts.isExportDeclaration(statement) ? 're-export' : 'import',
       };
 
       if (!relativeSpecifier.test(specifier)) {
